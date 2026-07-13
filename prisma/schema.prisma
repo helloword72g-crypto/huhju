@@ -1,0 +1,211 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================================
+// USERS
+// ==========================================================
+model User {
+  id            String    @id @default(cuid())
+  telegramId    BigInt    @unique
+  username      String?
+  firstName     String?
+  lastName      String?
+  languageCode  String    @default("en") // en | hi
+  referralCode  String    @unique
+  referredById  String?
+  referredBy    User?     @relation("Referrals", fields: [referredById], references: [id])
+  referrals     User[]    @relation("Referrals")
+  kycStatus     KycStatus @default(NOT_SUBMITTED)
+  isBanned      Boolean   @default(false)
+  isVip         Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  orders        Order[]
+  payoutDetails PayoutDetail[]
+  logs          AuditLog[]
+
+  @@index([telegramId])
+}
+
+enum KycStatus {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ==========================================================
+// PAYOUT DETAILS (UPI / Bank)
+// ==========================================================
+model PayoutDetail {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id])
+  method        PayoutMethod
+  upiId         String?
+  accountName   String?
+  accountNumber String?
+  ifsc          String?
+  isDefault     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  orders        Order[]
+}
+
+enum PayoutMethod {
+  UPI
+  IMPS
+  NEFT
+  RTGS
+}
+
+// ==========================================================
+// ORDERS
+// ==========================================================
+model Order {
+  id              String       @id @default(cuid())
+  orderNumber     String       @unique // SDX-2026-000001
+  userId          String
+  user            User         @relation(fields: [userId], references: [id])
+  amountUsdt      Decimal      @db.Decimal(18, 6)
+  network         Network
+  rateApplied     Decimal      @db.Decimal(18, 4) // INR per USDT
+  networkFee      Decimal      @db.Decimal(18, 4) @default(0)
+  amountInr       Decimal      @db.Decimal(18, 2)
+  companyWallet   String
+  txid            String?
+  txidVerifiedAt  DateTime?
+  payoutDetailId  String?
+  payoutDetail    PayoutDetail? @relation(fields: [payoutDetailId], references: [id])
+  status          OrderStatus  @default(PENDING)
+  adminNote       String?
+  promoCodeId     String?
+  promoCode       PromoCode?   @relation(fields: [promoCodeId], references: [id])
+  handledById     String?
+  handledBy       Admin?       @relation(fields: [handledById], references: [id])
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([orderNumber])
+}
+
+enum Network {
+  TRC20
+  ERC20
+}
+
+enum OrderStatus {
+  PENDING               // order created, waiting for USDT
+  AWAITING_CONFIRMATION // txid + payout details submitted
+  PAYMENT_RECEIVED      // USDT received on-chain
+  VERIFICATION          // manual/automatic verification in progress
+  PROCESSING            // INR payout in progress
+  COMPLETED
+  REJECTED
+  CANCELLED
+  HOLD
+}
+
+// ==========================================================
+// RATES (tiered by amount)
+// ==========================================================
+model RateTier {
+  id        String   @id @default(cuid())
+  minAmount Decimal  @db.Decimal(18, 6)
+  maxAmount Decimal? @db.Decimal(18, 6) // null = unbounded (1000+)
+  rate      Decimal  @db.Decimal(18, 4) // INR per USDT
+  isActive  Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+}
+
+// ==========================================================
+// SETTINGS (key-value, admin configurable)
+// ==========================================================
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+// ==========================================================
+// ADMIN
+// ==========================================================
+model Admin {
+  id           String    @id @default(cuid())
+  username     String    @unique
+  passwordHash String
+  role         AdminRole @default(SUPPORT)
+  totpSecret   String?   // for 2FA
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+
+  handledOrders Order[]
+  logs          AuditLog[]
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  MANAGER
+  SUPPORT
+}
+
+// ==========================================================
+// PROMO CODES
+// ==========================================================
+model PromoCode {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  bonusPercent  Decimal  @db.Decimal(5, 2) @default(0) // extra % on top of rate
+  maxUses       Int?
+  usedCount     Int      @default(0)
+  expiresAt     DateTime?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  orders        Order[]
+}
+
+// ==========================================================
+// AUDIT / SECURITY LOGS
+// ==========================================================
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorType ActorType
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  adminId   String?
+  admin     Admin?   @relation(fields: [adminId], references: [id])
+  action    String
+  meta      Json?
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([action])
+}
+
+enum ActorType {
+  USER
+  ADMIN
+  SYSTEM
+}
+
+// ==========================================================
+// BROADCASTS
+// ==========================================================
+model Broadcast {
+  id         String   @id @default(cuid())
+  message    String
+  sentCount  Int      @default(0)
+  failCount  Int      @default(0)
+  createdAt  DateTime @default(now())
+}
